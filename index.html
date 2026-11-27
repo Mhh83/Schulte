@@ -395,6 +395,7 @@
         let startTime = 0;
         let timerInterval = null;
         let elapsedTime = 0;
+        let resultIsNewBest = false;
 
         // کلید ذخیره‌سازی رکوردها در مرورگر
         const STORAGE_KEY_PREFIX = 'schulte_table_records_v2_';
@@ -510,6 +511,7 @@
             currentTarget = 1;
             mistakes = 0;
             elapsedTime = 0;
+            resultIsNewBest = false;
             gameState = 'idle';
 
             // نمایش لایه شروع و مخفی کردن صفحه نتیجه
@@ -539,6 +541,7 @@
             currentTarget = 1;
             mistakes = 0;
             elapsedTime = 0;
+            resultIsNewBest = false;
 
             document.getElementById('start-overlay').classList.add('hidden');
             document.getElementById('result-overlay').classList.add('hidden');
@@ -557,9 +560,10 @@
         /**
          * رندر کردن خانه‌های جدول شولت در DOM (در صورت null بودن آرایه، اعداد مخفی می‌مانند)
          */
-        function renderGrid(numbers) {
+        function renderGrid(numbers, foundNumbers = []) {
             const gridEl = document.getElementById('schulte-grid');
             gridEl.innerHTML = '';
+            const foundSet = new Set(foundNumbers);
 
             // تنظیم دقیق ستون‌ها و سطرها با CSS Grid برای پشتیبانی کامل از ۳×۳ تا ۸×۸
             gridEl.style.gridTemplateColumns = `repeat(${gridSize}, minmax(0, 1fr))`;
@@ -599,8 +603,12 @@
                 if (numbers) {
                     const num = numbers[i];
                     cell.dataset.number = num;
+                    cell.dataset.found = foundSet.has(num) ? 'true' : 'false';
                     cell.textContent = toPersianDigits(num);
                     cell.addEventListener('click', () => handleCellClick(cell, num));
+                    if (foundSet.has(num) && !isHardMode) {
+                        cell.classList.add('cell-found');
+                    }
                 } else {
                     cell.textContent = '؟';
                     cell.classList.add('text-slate-300', 'dark:text-slate-600');
@@ -708,9 +716,10 @@
         /**
          * شروع و کنترل تایمر دقیق بازی
          */
-        function startGameTimer() {
+        function startGameTimer(initialElapsed = 0) {
             gameState = 'playing';
-            startTime = performance.now();
+            elapsedTime = initialElapsed;
+            startTime = performance.now() - (elapsedTime * 1000);
 
             const timerStatus = document.getElementById('timer-status');
             timerStatus.textContent = 'در حال رکوردگیری...';
@@ -747,6 +756,7 @@
 
             // ذخیره رکورد در localStorage و بررسی رکورد جدید
             const isNewBest = saveRecord(elapsedTime, mistakes);
+            resultIsNewBest = isNewBest;
             renderLeaderboard();
 
             // نمایش مودال پیروزی
@@ -773,7 +783,10 @@
          */
         function handleLoss() {
             stopTimer();
+            elapsedTime = (performance.now() - startTime) / 1000;
             gameState = 'lost';
+            resultIsNewBest = false;
+            document.getElementById('timer-display').innerHTML = `${elapsedTime.toFixed(2).padStart(5, '0')}<span class="text-xs sm:text-sm font-bold text-slate-400 mr-0.5">s</span>`;
 
             const timerStatus = document.getElementById('timer-status');
             timerStatus.textContent = 'توقف به دلیل خطا';
@@ -905,10 +918,190 @@
             }).join('');
         }
 
+        function getSavedElapsedTime() {
+            return gameState === 'playing'
+                ? Math.max(elapsedTime, (performance.now() - startTime) / 1000)
+                : elapsedTime;
+        }
+
+        function saveGameData() {
+            const cells = Array.from(document.getElementById('schulte-grid').children);
+            return {
+                schemaVersion: 1,
+                settings: {
+                    gridSize,
+                    isHardMode,
+                    theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+                },
+                progress: {
+                    gameState,
+                    currentTarget,
+                    mistakes,
+                    elapsedTime: getSavedElapsedTime(),
+                    numbers: cells
+                        .map(cell => Number(cell.dataset.number))
+                        .filter(Number.isInteger),
+                    foundNumbers: cells
+                        .filter(cell => cell.dataset.found === 'true')
+                        .map(cell => Number(cell.dataset.number)),
+                    resultIsNewBest
+                }
+            };
+        }
+
+        function normalizeSavedGameData(data) {
+            if (!data || typeof data !== 'object' || data.schemaVersion !== 1) return null;
+
+            const settings = data.settings;
+            if (!settings || typeof settings !== 'object' ||
+                !Number.isInteger(settings.gridSize) || settings.gridSize < 3 || settings.gridSize > 8 ||
+                typeof settings.isHardMode !== 'boolean' ||
+                !['dark', 'light'].includes(settings.theme)) {
+                return null;
+            }
+
+            const progress = data.progress;
+            const allowedStates = ['idle', 'playing', 'won', 'lost'];
+            if (!progress || typeof progress !== 'object' ||
+                !allowedStates.includes(progress.gameState)) {
+                return null;
+            }
+
+            const max = settings.gridSize * settings.gridSize;
+            const currentTarget = progress.currentTarget;
+            const mistakesCount = progress.mistakes;
+            const elapsed = progress.elapsedTime;
+            if (!Number.isInteger(currentTarget) || currentTarget < 1 || currentTarget > max ||
+                !Number.isInteger(mistakesCount) || mistakesCount < 0 || mistakesCount > MAX_MISTAKES + 1 ||
+                !Number.isFinite(elapsed) || elapsed < 0) {
+                return null;
+            }
+
+            const state = progress.gameState;
+            const numbers = progress.numbers;
+            const foundNumbers = progress.foundNumbers;
+            if (state === 'idle') {
+                if (currentTarget !== 1 || mistakesCount !== 0 ||
+                    !Array.isArray(numbers) || numbers.length !== 0 ||
+                    !Array.isArray(foundNumbers) || foundNumbers.length !== 0) {
+                    return null;
+                }
+            } else {
+                if (!Array.isArray(numbers) || numbers.length !== max ||
+                    !numbers.every(Number.isInteger) ||
+                    new Set(numbers).size !== max ||
+                    !numbers.every(number => number >= 1 && number <= max) ||
+                    !Array.isArray(foundNumbers) ||
+                    !foundNumbers.every(Number.isInteger) ||
+                    new Set(foundNumbers).size !== foundNumbers.length ||
+                    !foundNumbers.every(number => numbers.includes(number))) {
+                    return null;
+                }
+
+                const expectedFoundCount = state === 'won' ? max : currentTarget - 1;
+                if (foundNumbers.length !== expectedFoundCount ||
+                    (state !== 'won' && foundNumbers.some(number => number >= currentTarget)) ||
+                    (state === 'won' && (currentTarget !== max || mistakesCount > MAX_MISTAKES)) ||
+                    (state === 'playing' && (currentTarget === max || mistakesCount > MAX_MISTAKES)) ||
+                    (state === 'lost' && mistakesCount !== MAX_MISTAKES + 1)) {
+                    return null;
+                }
+            }
+
+            return {
+                gridSize: settings.gridSize,
+                isHardMode: settings.isHardMode,
+                theme: settings.theme,
+                gameState: state,
+                currentTarget,
+                mistakes: mistakesCount,
+                elapsedTime: elapsed,
+                numbers: state === 'idle' ? [] : [...numbers],
+                foundNumbers: state === 'idle' ? [] : [...foundNumbers],
+                resultIsNewBest: state === 'won' && progress.resultIsNewBest === true
+            };
+        }
+
+        function restoreResultOverlay() {
+            const won = gameState === 'won';
+            const overlay = document.getElementById('result-overlay');
+            const icon = document.getElementById('result-icon');
+            const title = document.getElementById('result-title');
+            const subtitle = document.getElementById('result-subtitle');
+            const timerStatus = document.getElementById('timer-status');
+
+            if (won) {
+                icon.textContent = resultIsNewBest ? '👑' : '🎉';
+                icon.className = 'w-16 h-16 rounded-2xl bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-3 text-3xl shadow-sm';
+                title.textContent = resultIsNewBest ? 'رکورد جدید ثبت شد!' : 'آفرین! بازی تمام شد';
+                subtitle.textContent = resultIsNewBest
+                    ? 'شما سریع‌ترین زمان خودتان در این ابعاد را به ثبت رساندید.'
+                    : 'عملکرد عالی! برای شکستن رکورد قبلی دوباره تلاش کنید.';
+                timerStatus.textContent = 'پایان موفق!';
+                timerStatus.className = 'text-[11px] font-medium text-emerald-700 mt-1.5 bg-emerald-100 px-2 py-0.5 rounded-full';
+                document.getElementById('progress-bar').style.width = '100%';
+            } else {
+                icon.textContent = '❌';
+                icon.className = 'w-16 h-16 rounded-2xl bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-3 text-3xl shadow-sm';
+                title.textContent = 'بازی متوقف شد!';
+                subtitle.textContent = 'شما بیش از ۲ خطای مجاز انجام دادید. تمرکز کنید و دوباره شروع کنید.';
+                timerStatus.textContent = 'توقف به دلیل خطا';
+                timerStatus.className = 'text-[11px] font-medium text-rose-700 dark:text-rose-400 mt-1.5 bg-rose-100 dark:bg-rose-950/60 px-2 py-0.5 rounded-full';
+            }
+
+            document.getElementById('final-time').textContent = `${elapsedTime.toFixed(2)}s`;
+            document.getElementById('final-mistakes').textContent = won
+                ? `${toPersianDigits(mistakes)} از ۲`
+                : '۳ خطا (باخت)';
+            overlay.classList.remove('hidden');
+        }
+
+        function loadGameData(data) {
+            const saved = normalizeSavedGameData(data);
+            if (!saved) return;
+
+            if (saved.theme === 'dark' || saved.theme === 'light') {
+                const isDark = saved.theme === 'dark';
+                document.documentElement.classList.toggle('dark', isDark);
+                localStorage.setItem('schulte_theme', saved.theme);
+                updateThemeIcon(isDark);
+            }
+            if (gridSize !== saved.gridSize) changeGridSize(saved.gridSize);
+            if (isHardMode !== saved.isHardMode) toggleHardMode();
+            prepareGame();
+
+            gridSize = saved.gridSize;
+            isHardMode = saved.isHardMode;
+            maxNumber = gridSize * gridSize;
+            currentTarget = saved.currentTarget;
+            mistakes = saved.mistakes;
+            elapsedTime = saved.elapsedTime;
+            resultIsNewBest = saved.resultIsNewBest;
+            gameState = saved.gameState;
+
+            if (gameState === 'idle') return;
+
+            renderGrid(saved.numbers, saved.foundNumbers);
+            updateTargetUI();
+            updateMistakesUI();
+            document.getElementById('start-overlay').classList.add('hidden');
+            document.getElementById('result-overlay').classList.add('hidden');
+            document.getElementById('timer-display').innerHTML = `${elapsedTime.toFixed(2).padStart(5, '0')}<span class="text-xs sm:text-sm font-bold text-slate-400 dark:text-slate-500 mr-0.5">s</span>`;
+
+            if (gameState === 'playing') {
+                startGameTimer(elapsedTime);
+            } else {
+                restoreResultOverlay();
+            }
+        }
+
         // راه‌اندازی اولیه بازی پس از بارگذاری کامل صفحه در حالت انتظار
         window.onload = function () {
             prepareGame();
         };
+
+        window.loadGameData = loadGameData;
+        window.saveGameData = saveGameData;
     </script>
 </body>
 </html>
